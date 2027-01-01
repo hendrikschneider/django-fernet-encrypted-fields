@@ -17,6 +17,8 @@ from django.db import models
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.base.operations import BaseDatabaseOperations
 from django.db.models.expressions import Expression
+from django.db.models.signals import class_prepared
+from django.dispatch import receiver
 from django.utils.functional import cached_property
 
 _TypeAny = Any
@@ -83,7 +85,9 @@ def _encrypt_pickled_state(model: type[models.Model]) -> None:
     Make instances of the model keep their encrypted fields encrypted in a pickle.
 
     Wraps the methods the model already has, so its own ``__getstate__()`` and
-    ``__setstate__()`` keep working.
+    ``__setstate__()`` keep working. A wrapper only acts on instances of exactly
+    this model: for a subclass, the methods of its bases run inside the wrapper of
+    the subclass and have to see the plain values, too.
     """
     if "_encrypts_pickled_state" in vars(model):
         return
@@ -93,15 +97,27 @@ def _encrypt_pickled_state(model: type[models.Model]) -> None:
     @functools.wraps(getstate)
     def __getstate__(self: models.Model) -> _TypeAny:  # noqa: N807
         state = getstate(self)
-        return _encrypt_state(self, state) if isinstance(state, dict) else state
+        if type(self) is model and isinstance(state, dict):
+            state = _encrypt_state(self, state)
+        return state
 
     @functools.wraps(setstate)
     def __setstate__(self: models.Model, state: _TypeAny) -> None:  # noqa: N807
-        setstate(self, _decrypt_state(self, state) if isinstance(state, dict) else state)
+        if type(self) is model and isinstance(state, dict):
+            state = _decrypt_state(self, state)
+        setstate(self, state)
 
     model.__getstate__ = __getstate__  # type: ignore[method-assign]
     model.__setstate__ = __setstate__  # type: ignore[method-assign]
     model._encrypts_pickled_state = True  # type: ignore[attr-defined]
+
+
+@receiver(class_prepared)
+def _encrypt_inherited_fields(sender: type[models.Model], **kwargs: _TypeAny) -> None:  # noqa: ARG001
+    # contribute_to_class() is not called for the fields of a concrete parent, so
+    # this covers proxy and multi-table children without an encrypted field of their own.
+    if any(isinstance(field, EncryptedFieldMixin) for field in sender._meta.concrete_fields):
+        _encrypt_pickled_state(sender)
 
 
 class EncryptedFieldMixin:

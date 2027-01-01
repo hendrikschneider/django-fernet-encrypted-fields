@@ -7,10 +7,14 @@ from django.core.cache import caches
 from django.test import TestCase, override_settings
 
 from package_test.models import (
+    PickleAbstractChild,
     PickleChild,
+    PickleConcreteChild,
     PickleCustomState,
+    PickleDictState,
     PickleParent,
     PickleProxy,
+    PickleProxyChild,
     PickleRelated,
     TestModel,
 )
@@ -93,6 +97,20 @@ class PickleTests(TestCase):
         loaded = self.assert_encrypted(PickleCustomState(secret=SECRET))
         self.assertEqual(loaded.custom, "kept")
         self.assertEqual(loaded.restored_secret, SECRET)
+
+    def test_inherited_fields_with_own_state_methods(self):
+        for model in (PickleAbstractChild, PickleConcreteChild, PickleProxyChild):
+            with self.subTest(model=model.__name__):
+                obj = model(secret=f" {SECRET} ")
+                loaded = self.assert_encrypted(obj, SECRET, SECRET.upper())
+                self.assertEqual(loaded.secret, SECRET.upper())
+                self.assertEqual(copy.copy(obj).secret, SECRET.upper())
+                self.assertEqual(copy.deepcopy(obj).secret, SECRET.upper())
+
+    def test_state_methods_that_bypass_the_parent(self):
+        obj = PickleDictState(secret=SECRET)
+        self.assertEqual(self.assert_encrypted(obj).secret, SECRET)
+        self.assertEqual(copy.copy(obj).secret, SECRET)
 
     def test_copy(self):
         obj = PickleParent(secret=SECRET, data={"a": [1]})

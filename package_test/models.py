@@ -59,3 +59,38 @@ class PickleCustomState(models.Model):
     def __setstate__(self, state):
         super().__setstate__(state)
         self.restored_secret = self.secret
+
+
+class StripSecretMixin:
+    """State methods that work on the plain value they get from ``super()``."""
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state["secret"] = state["secret"].strip()
+        return state
+
+    def __setstate__(self, state):
+        super().__setstate__({**state, "secret": state["secret"].upper()})
+
+
+class PickleAbstractChild(StripSecretMixin, PickleBase):
+    pass
+
+
+class PickleConcreteChild(StripSecretMixin, PickleParent):
+    pass
+
+
+class PickleProxyChild(StripSecretMixin, PickleParent):
+    class Meta:
+        proxy = True
+
+
+class PickleDictState(PickleParent):
+    """State methods that bypass those of the parent."""
+
+    def __getstate__(self):
+        return self.__dict__.copy()
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
