@@ -62,6 +62,14 @@ for obj in MyModel.objects.all():
     obj.save()
 ```
 
+#### Pickling and caching
+
+A model instance holds the decrypted values. When it is pickled, for example by Django's cache framework or django-cacheops, its encrypted fields are written to the pickle as ciphertext and decrypted again on loading. No setting is needed, and pickles written by earlier versions can still be loaded.
+
+The same keys are used as for the database, so a key has to stay in `SALT_KEY` or `SECRET_KEY_FALLBACKS` until the pickles written with it have expired.
+
+Only model instances are covered. Values that were read out of an instance, such as the results of `values()` and `values_list()`, annotations or a serialized `dict`, are plain Python values and are pickled in plain text. So are the filter values of a pickled query.
+
 #### Available Fields
 
 Currently built-in and unit-tested fields include the following.

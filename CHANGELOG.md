@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `CHANGELOG.md` documenting the full release history of the project.
+- Encrypted fields of a model instance stay encrypted when the instance is pickled, so
+  caches such as Redis no longer hold them in plain text.
 
 ### Changed
 

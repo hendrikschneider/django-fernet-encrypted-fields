@@ -23,3 +23,39 @@ class TestModel(models.Model):
     email = EncryptedEmailField(null=True, blank=True)
     boolean = EncryptedBooleanField(default=False, null=True)
     json = EncryptedJSONField(default=dict, null=True, blank=True)
+
+
+class PickleBase(models.Model):
+    secret = EncryptedTextField(null=True)
+    data = EncryptedJSONField(null=True)
+
+    class Meta:
+        abstract = True
+
+
+class PickleParent(PickleBase):
+    plain = models.TextField(default="")
+
+
+class PickleChild(PickleParent):
+    child_secret = EncryptedTextField(null=True)
+
+
+class PickleProxy(PickleParent):
+    class Meta:
+        proxy = True
+
+
+class PickleRelated(models.Model):
+    parent = models.ForeignKey(PickleParent, on_delete=models.CASCADE)
+
+
+class PickleCustomState(models.Model):
+    secret = EncryptedTextField(null=True)
+
+    def __getstate__(self):
+        return {**super().__getstate__(), "custom": "kept"}
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        self.restored_secret = self.secret

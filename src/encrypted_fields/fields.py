@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import base64
+import copy
+import functools
 import json
+import pickle
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
@@ -19,7 +22,93 @@ from django.utils.functional import cached_property
 _TypeAny = Any
 
 
+class _PickledValue:
+    """
+    Stands in for a decrypted value in the state of a model instance.
+
+    Only the ciphertext is written when the state is pickled. The value is
+    encrypted at that moment, so ``copy.copy()`` and ``copy.deepcopy()``, which
+    use the same state, do not pay for encryption.
+    """
+
+    def __init__(self, field: EncryptedFieldMixin, value: _TypeAny) -> None:
+        self.field = field
+        self.value = value
+
+    def __deepcopy__(self, memo: dict[int, _TypeAny]) -> _PickledValue:
+        return _PickledValue(self.field, copy.deepcopy(self.value, memo))
+
+    def __reduce__(self) -> tuple[_TypeAny, ...]:
+        # The value is pickled before it is encrypted to keep its exact type.
+        token = self.field.f.encrypt(pickle.dumps(self.value, protocol=pickle.HIGHEST_PROTOCOL))
+        return _PickledToken, (token,)
+
+
+class _PickledToken:
+    """The ciphertext of a value, as it comes out of a pickle."""
+
+    def __init__(self, token: bytes) -> None:
+        self.token = token
+
+
+def _encrypt_state(instance: models.Model, state: dict[str, _TypeAny]) -> dict[str, _TypeAny]:
+    state = state.copy()
+    for field in instance._meta.concrete_fields:
+        # A deferred field is missing in the state.
+        value = state.get(field.attname)
+        if (
+            isinstance(field, EncryptedFieldMixin)
+            and value is not None
+            and not isinstance(value, _PickledValue)
+        ):
+            state[field.attname] = _PickledValue(field, value)
+    return state
+
+
+def _decrypt_state(instance: models.Model, state: dict[str, _TypeAny]) -> dict[str, _TypeAny]:
+    state = state.copy()
+    for field in instance._meta.concrete_fields:
+        value = state.get(field.attname)
+        if isinstance(value, _PickledValue):
+            state[field.attname] = value.value
+        elif isinstance(value, _PickledToken):
+            # Fernet authenticates the token: only data written with one of our
+            # own keys gets this far.
+            state[field.attname] = pickle.loads(field.f.decrypt(value.token))  # noqa: S301
+    return state
+
+
+def _encrypt_pickled_state(model: type[models.Model]) -> None:
+    """
+    Make instances of the model keep their encrypted fields encrypted in a pickle.
+
+    Wraps the methods the model already has, so its own ``__getstate__()`` and
+    ``__setstate__()`` keep working.
+    """
+    if "_encrypts_pickled_state" in vars(model):
+        return
+    getstate = model.__getstate__
+    setstate = model.__setstate__
+
+    @functools.wraps(getstate)
+    def __getstate__(self: models.Model) -> _TypeAny:  # noqa: N807
+        state = getstate(self)
+        return _encrypt_state(self, state) if isinstance(state, dict) else state
+
+    @functools.wraps(setstate)
+    def __setstate__(self: models.Model, state: _TypeAny) -> None:  # noqa: N807
+        setstate(self, _decrypt_state(self, state) if isinstance(state, dict) else state)
+
+    model.__getstate__ = __getstate__  # type: ignore[method-assign]
+    model.__setstate__ = __setstate__  # type: ignore[method-assign]
+    model._encrypts_pickled_state = True  # type: ignore[attr-defined]
+
+
 class EncryptedFieldMixin:
+    def contribute_to_class(self, cls: type[models.Model], name: str, **kwargs: _TypeAny) -> None:
+        super().contribute_to_class(cls, name, **kwargs)
+        _encrypt_pickled_state(cls)
+
     @cached_property
     def keys(self) -> list[bytes]:
         keys = []
