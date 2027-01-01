@@ -68,16 +68,29 @@ def _encrypt_state(instance: models.Model, state: dict[str, _TypeAny]) -> dict[s
 
 
 def _decrypt_state(instance: models.Model, state: dict[str, _TypeAny]) -> dict[str, _TypeAny]:
-    state = state.copy()
-    for field in instance._meta.concrete_fields:
-        value = state.get(field.attname)
+    fields = {field.attname: field for field in instance._meta.concrete_fields}
+    is_saved = not getattr(state.get("_state"), "adding", True)
+    decrypted = {}
+    for name, value in state.items():
         if isinstance(value, _PickledValue):
-            state[field.attname] = value.value
+            decrypted[name] = value.value
         elif isinstance(value, _PickledToken):
-            # Fernet authenticates the token: only data written with one of our
-            # own keys gets this far.
-            state[field.attname] = pickle.loads(field.f.decrypt(value.token))  # noqa: S301
-    return state
+            field = fields.get(name)
+            try:
+                if not isinstance(field, EncryptedFieldMixin):
+                    # The field was encrypted when the pickle was written.
+                    raise InvalidToken
+                # Fernet authenticates the token: only data written with one of our
+                # own keys gets this far.
+                decrypted[name] = pickle.loads(field.f.decrypt(value.token))  # noqa: S301
+            except InvalidToken:
+                # A field missing in the state is a deferred one: Django loads it
+                # from the database on access. An unsaved instance has no such row.
+                if not is_saved:
+                    raise
+        else:
+            decrypted[name] = value
+    return decrypted
 
 
 def _encrypt_pickled_state(model: type[models.Model]) -> None:

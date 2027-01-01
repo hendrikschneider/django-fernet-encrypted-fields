@@ -6,6 +6,7 @@ from cryptography.fernet import InvalidToken
 from django.core.cache import caches
 from django.test import TestCase, override_settings
 
+from encrypted_fields.fields import _PickledValue
 from package_test.models import (
     PickleAbstractChild,
     PickleChild,
@@ -139,6 +140,31 @@ class PickleTests(TestCase):
         clear_keys(PickleParent)
         with override_settings(SALT_KEY="new"), self.assertRaises(InvalidToken):
             pickle.loads(dumped)
+
+    def test_undecryptable_value_is_loaded_from_the_database(self):
+        self.addCleanup(clear_keys, PickleParent)
+        pk = PickleParent.objects.create(secret=SECRET, plain="visible").pk
+        obj = PickleParent.objects.get(pk=pk)
+
+        # Written by a process that already has the new key, read by one that does not.
+        clear_keys(PickleParent)
+        with override_settings(SALT_KEY=["new", "xyz"]):
+            dumped = pickle.dumps(obj)
+        clear_keys(PickleParent)
+
+        loaded = pickle.loads(dumped)
+        self.assertEqual(loaded.get_deferred_fields(), {"secret"})
+        self.assertEqual(loaded.plain, "visible")
+        self.assertEqual(loaded.secret, SECRET)
+
+    def test_field_that_is_no_longer_encrypted(self):
+        obj = PickleParent.objects.create(plain="from the database")
+        # A pickle from the time when ``plain`` was an encrypted field
+        obj.plain = _PickledValue(PickleParent._meta.get_field("secret"), "from the pickle")
+
+        loaded = pickle.loads(pickle.dumps(obj))
+        self.assertEqual(loaded.get_deferred_fields(), {"plain"})
+        self.assertEqual(loaded.plain, "from the database")
 
     def test_cache(self):
         cache = caches["default"]
